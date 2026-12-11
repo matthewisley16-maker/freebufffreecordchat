@@ -105,8 +105,7 @@ export default function SettingsPanel({ onClose, onEditProfile }: { onClose: () 
 
   // Browser/desktop notifications are opt-in: the account preference and the
   // browser's own permission both have to be on before anything is shown.
-  const [desktopOn, setDesktopOn] = useState(false);
-  useEffect(() => {
+  const [desktopOn, setDesktopOn] = useState(false);  useEffect(() => {
     const stored = (s as never as Record<string, boolean> | null)?.desktopNotifications === true;
     setDesktopOn(stored && typeof Notification !== "undefined" && Notification.permission === "granted");
   }, [s]);
@@ -204,6 +203,12 @@ export default function SettingsPanel({ onClose, onEditProfile }: { onClose: () 
     }
   }
 
+  // Off by default: the switch mirrors the saved value once the account loads.
+  const [filterCuss, setFilterCuss] = useState(false);
+  useEffect(() => {
+    setFilterCuss((s as never as Record<string, boolean> | null)?.filterProfanity === true);
+  }, [s]);
+
   async function handleDelete() {
     if (!window.confirm("Delete your account and all of your data? This cannot be undone.")) return;
     setBusy(true);
@@ -259,6 +264,18 @@ export default function SettingsPanel({ onClose, onEditProfile }: { onClose: () 
                   <option value="comfortable">Comfortable</option>
                   <option value="compact">Compact</option>
                 </select>
+              </label>
+              <label className="fc-toggle-row">
+                <span>
+                  <strong>Filter cuss words</strong>
+                  <small>Hide swearing in messages and previews on your account. Off by default.</small>
+                </span>
+                <input
+                  type="checkbox"
+                  className="fc-switch"
+                  checked={filterCuss}
+                  onChange={(e) => { setFilterCuss(e.target.checked); void setPref("filterProfanity", e.target.checked); }}
+                />
               </label>
               <Button variant="outline" onClick={onEditProfile}>Open the full profile editor</Button>
               <p className="fc-muted">General preferences save to your account and follow you between devices.</p>

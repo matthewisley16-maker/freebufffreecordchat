@@ -26,6 +26,16 @@ export class FeatureBoundary extends Component<
     /** Stretch to fill the parent region instead of sitting inline. */
     block?: boolean;
     className?: string;
+    /**
+     * When this value changes, a previous failure is cleared WITHOUT remounting
+     * the children.
+     *
+     * `key` used to be the way to retry on navigation, but a key remounts the
+     * whole subtree — the message list, the composer, every query — which is
+     * exactly the "page reloads" feeling that made switching channels sluggish.
+     * A reset key clears the error state and leaves the running view alone.
+     */
+    resetKey?: unknown;
   },
   { error: Error | null; attempt: number }
 > {
@@ -33,6 +43,12 @@ export class FeatureBoundary extends Component<
 
   static getDerivedStateFromError(error: Error) {
     return { error };
+  }
+
+  componentDidUpdate(prev: { resetKey?: unknown }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {

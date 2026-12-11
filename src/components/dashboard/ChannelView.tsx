@@ -141,7 +141,26 @@ export default function ChannelView({
   // @mention autocomplete — real users, prioritized by the viewer's follows.
   const mentions = useMentions({ value: draft, setValue: setDraft, inputRef: msgInput, serverId });
 
-  useEffect(() => { setSearch(""); setReplyTo(null); setEditing(null); setDraft(""); setGifOpen(false); }, [channelId]);
+  // Switching channel REUSES this view (it is no longer remounted), so every
+  // per-channel piece of local state is cleared here instead: a draft, a reply,
+  // a staged file or an open menu must never follow the user into another
+  // channel. Drafts are cleared on purpose — a message meant for #general must
+  // not be posted to #random by accident.
+  useEffect(() => {
+    setSearch("");
+    setReplyTo(null);
+    setEditing(null);
+    setDraft("");
+    setGifOpen(false);
+    setEmojiOpen(false);
+    setMenuFor(null);
+    setLongPressFor(null);
+    setPendingGif(null);
+    setPending((prev) => {
+      prev.forEach((p) => p.previewUrl && URL.revokeObjectURL(p.previewUrl));
+      return [];
+    });
+  }, [channelId]);
 
   // Scroll to and flash a message opened from a notification.
   useEffect(() => {

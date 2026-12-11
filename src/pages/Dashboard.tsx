@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyTheme } from "@/lib/themes";
 import { useNavigate } from "react-router";
 import { useMutation, useQuery } from "convex/react";
@@ -30,6 +30,8 @@ import { Avatar, GroupIcon, SectionHeader, formatLastSeen, initialsOf, PRESENCE_
 import { FeatureBoundary } from "@/components/ui/feature-boundary";
 import { toSafeArray, toSafeArrayField } from "@/lib/collection";
 import { groupDisplayName } from "@/lib/group-name";
+import { maskProfanity } from "@/lib/profanity";
+import { useProfanityFilter } from "@/hooks/use-profanity-filter";
 import { trackOp } from "@/lib/usage-monitor";
 import { useMessageSound } from "@/hooks/use-message-sound";
 import { toast } from "sonner";
@@ -71,8 +73,11 @@ function DmRowLabel({
   const isGroup = convo.type === "group";
   const title = isGroup ? groupDisplayName(convo.name) : convo.name;
   const memberCount = Math.max(0, convo.memberCount ?? 0);
+  const filterCuss = useProfanityFilter();
   const lastMessage = typeof convo.lastMessage === "string" ? convo.lastMessage.trim() : "";
-  const preview = convo.locked && !convo.unlocked ? "🔒 Locked" : lastMessage || "No messages yet";
+  const preview = convo.locked && !convo.unlocked
+    ? "🔒 Locked"
+    : (filterCuss ? maskProfanity(lastMessage) : lastMessage) || "No messages yet";
   const when =
     typeof convo.lastMessageAt === "number" && convo.lastMessageAt > 0
       ? new Date(convo.lastMessageAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
@@ -243,6 +248,53 @@ function AnnouncementBanner() {
     </div>
   );
 }
+
+/**
+ * Top-bar search box.
+ *
+ * Its text lives HERE, not in the Dashboard: previously every keystroke called
+ * `setSearchQuery` on the Dashboard, which re-rendered the whole shell — the
+ * community rail, both sidebar lists, the message list and the member list —
+ * for every single character. That is what made typing (and every other click
+ * right after it) feel slow. Now the box owns its value, the Dashboard is told
+ * once after a short pause, and the jump into the Search view is a transition,
+ * so the input never waits for the heavy tree to render.
+ */
+const GlobalSearch = memo(function GlobalSearch({
+  initial,
+  onSearch,
+}: {
+  initial: string;
+  onSearch: (term: string) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const timer = useRef<number | null>(null);
+
+  useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
+
+  function type(next: string) {
+    setValue(next);
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => onSearch(next), 220);
+  }
+
+  return (
+    <div className="fc-global-search">
+      <Search size={15} />
+      <input
+        aria-label="Search Freecord"
+        placeholder="Search people, communities, messages"
+        value={value}
+        onChange={(e) => type(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          if (timer.current) window.clearTimeout(timer.current);
+          onSearch(value);
+        }}
+      />
+    </div>
+  );
+});
 
 type Section = "home" | "dms" | "discover" | "search" | "community";
 type Modal = "create" | "join" | "channel" | "category" | "invite" | "createCommunity" | null;
@@ -628,10 +680,32 @@ export default function Dashboard() {
     try { await cancelInvitation({ invitationId: inv.invitationId as Id<"callInvitations"> }); } catch { /* already resolved */ }
   }
 
+  /**
+   * Move to another part of the app.
+   *
+   * The state change is a transition: React may interrupt the render of the new
+   * view, so the click always answers at once and the view fills in smoothly
+   * instead of freezing the whole page while it builds.
+   */
+  const goSection = useCallback((next: Section) => {
+    startTransition(() => setSection(next));
+    setMobileNav(false);
+  }, []);
+
+  // The search box reports once (debounced or on Enter), never per keystroke.
+  const handleSearch = useCallback((term: string) => {
+    startTransition(() => {
+      setSearchQuery(term);
+      if (term.trim()) setSection("search");
+    });
+  }, []);
+
   function openCommunity(id: string) {
-    setCommunityId(id as Id<"servers">);
-    setChannelId(null);
-    setSection("community");
+    startTransition(() => {
+      setCommunityId(id as Id<"servers">);
+      setChannelId(null);
+      setSection("community");
+    });
     setMobileNav(false);
   }
 
@@ -656,9 +730,11 @@ export default function Dashboard() {
   }
 
   function openConversation(id: Id<"dmConversations">) {
-    setConversationId(id);
-    setConversationsPage(false);
-    setSection("dms");
+    startTransition(() => {
+      setConversationId(id);
+      setConversationsPage(false);
+      setSection("dms");
+    });
     setMobileNav(false);
   }
 
@@ -1108,17 +1184,17 @@ export default function Dashboard() {
         <button
           className={`fc-rail-btn ${section === "home" ? "selected" : ""}`}
           title="Home" aria-label="Home"
-          onClick={() => { setSection("home"); setMobileNav(false); }}
+          onClick={() => goSection("home")}
         ><Home size={20} /></button>
         <button
           className={`fc-rail-btn ${section === "dms" ? "selected" : ""}`}
           title="Direct messages" aria-label="Direct messages"
-          onClick={() => { setSection("dms"); setMobileNav(false); }}
+          onClick={() => goSection("dms")}
         ><AtSign size={20} />{(dmUnread ?? 0) > 0 && <i className="fc-rail-badge">{dmUnread}</i>}</button>
         <button
           className={`fc-rail-btn ${section === "discover" ? "selected" : ""}`}
           title="Discover" aria-label="Discover communities"
-          onClick={() => { setSection("discover"); setMobileNav(false); }}
+          onClick={() => goSection("discover")}
         ><Compass size={20} /></button>
 
         <div className="fc-rail-rule" />
@@ -1141,11 +1217,17 @@ export default function Dashboard() {
 
       {/* ---------- Secondary sidebar ---------- */}
       <aside className={`fc-sidebar ${mobileNav ? "open" : ""} ${desktopCollapsed ? "collapsed" : ""}`}>
-        {section === "community" && details ? (
+        {section === "community" ? (
           <>
             <div className="fc-sidebar-head">
-              <span className="fc-sidebar-title">{details.server.name}</span>
+              {/* While a community loads, its name still comes from the rail list,
+                  so the sidebar keeps its community shape instead of flashing the
+                  Direct Messages sidebar in between. */}
+              <span className="fc-sidebar-title">
+                {details?.server.name ?? communityList.find((c) => c._id === communityId)?.name ?? "Community"}
+              </span>
               {/* Per-member community mute — notifications only, never messages. */}
+              {details && (
               <button
                 aria-label={details.muted ? "Unmute community" : "Mute community"}
                 title={details.muted ? "Unmute community (notifications back on)" : "Mute community (notifications off)"}
@@ -1156,11 +1238,14 @@ export default function Dashboard() {
               >
                 {details.muted ? <BellOff size={16} /> : <Bell size={16} />}
               </button>
+              )}
               {detailsPermissions.includes("manageCommunity") && (
                 <button aria-label="Edit group" title="Edit group — picture, settings, permissions and members" onClick={() => setCommunitySettingsOpen(true)}><Settings size={16} /></button>
               )}
               <button className="fc-close-mobile" aria-label="Close menu" onClick={() => setMobileNav(false)}><X size={17} /></button>
             </div>
+            {details ? (
+            <>
             <div className="fc-sidebar-banner">
               {details.server.bannerUrl
                 ? <img src={details.server.bannerUrl} alt="" className="fc-sidebar-banner-img" />
@@ -1266,6 +1351,12 @@ export default function Dashboard() {
             {details.isOwner && (
               <p className="fc-owner-note">You own this community. Transfer or delete it instead of leaving.</p>
             )}
+            </>
+            ) : (
+              <p className="fc-sidebar-loading">
+                <Loader2 className="inline size-3 animate-spin" /> Loading this community…
+              </p>
+            )}
           </>
         ) : (
           <>
@@ -1273,9 +1364,9 @@ export default function Dashboard() {
               <span className="fc-sidebar-title">Direct Messages</span>
               <button className="fc-close-mobile" aria-label="Close menu" onClick={() => setMobileNav(false)}><X size={17} /></button>
             </div>
-            <button className="fc-sidebar-action" onClick={() => { setSection("home"); setMobileNav(false); }}><Users size={17} /> Friends</button>
-            <button className="fc-sidebar-action" onClick={() => { setSection("discover"); setMobileNav(false); }}><Compass size={17} /> Discover</button>
-            <button className="fc-sidebar-action" onClick={() => { setSection("search"); setMobileNav(false); }}><Search size={17} /> Search</button>
+            <button className="fc-sidebar-action" onClick={() => goSection("home")}><Users size={17} /> Friends</button>
+            <button className="fc-sidebar-action" onClick={() => goSection("discover")}><Compass size={17} /> Discover</button>
+            <button className="fc-sidebar-action" onClick={() => goSection("search")}><Search size={17} /> Search</button>
             {/* Settings is also reachable from the expanded sidebar (in addition to the user panel). */}
             <button className="fc-sidebar-action fc-settings-inline" onClick={() => { setSettingsOpen(true); setMobileNav(false); }}><Settings size={17} /> Settings</button>
 
@@ -1426,16 +1517,7 @@ export default function Dashboard() {
       <main className="fc-main">
         <header className="fc-topbar">
           <button className="fc-menu-btn" aria-label="Toggle navigation" onClick={toggleSidebar}><Menu size={20} /></button>
-          <div className="fc-global-search">
-            <Search size={15} />
-            <input
-              aria-label="Search Freecord"
-              placeholder="Search people, communities, messages"
-              value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); if (e.target.value) setSection("search"); }}
-              onKeyDown={(e) => { if (e.key === "Enter") setSection("search"); }}
-            />
-          </div>
+          <GlobalSearch initial={searchQuery} onSearch={handleSearch} />
           <div className="fc-topbar-actions">
             <button className="fc-bell" aria-label="Notifications" onClick={() => setNotifOpen((v) => !v)}>
               <Bell size={19} />
@@ -1518,7 +1600,7 @@ export default function Dashboard() {
         <div className="fc-main-body">
           <div className="fc-main-content">
             {/* One failing view shows its own error; the sidebar and shell stay usable. */}
-            <FeatureBoundary key={navKey} label="This view" block>
+            <FeatureBoundary resetKey={navKey} label="This view" block>
             {section === "home" && <HomeView onOpenProfile={setProfileUserId} onMessage={openConversation} onDiscover={() => setSection("discover")} onCall={callUser} />}
             {section === "discover" && <DiscoverView onOpenCommunity={openCommunity} onCreate={() => openModal("createCommunity")} onJoinByCode={() => openModal("join")} />}
             {section === "search" && <SearchView query={searchQuery} onOpenProfile={setProfileUserId} onOpenCommunity={openCommunity} />}
@@ -1528,7 +1610,7 @@ export default function Dashboard() {
                 // its own fallback; the sidebar and every other conversation keep
                 // working. Keyed by id so switching conversations retries cleanly.
                 <FeatureBoundary
-                  key={selectedConversationId}
+                  resetKey={selectedConversationId}
                   label="This conversation"
                   block
                   fallback={

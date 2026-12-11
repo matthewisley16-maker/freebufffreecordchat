@@ -185,7 +185,25 @@ export default function DmView({
   // @mention autocomplete scoped to this conversation's members.
   const mentions = useMentions({ value: draft, setValue: setDraft, inputRef: msgInput, conversationId });
 
-  useEffect(() => { markRead({ conversationId }).catch(() => {}); setSearch(""); setReplyTo(null); setEditing(null); setGifOpen(false); }, [conversationId, markRead]);
+  // Switching chat REUSES this view, so nothing chat-specific may survive the
+  // switch: the draft, the reply, the staged files and any open menu are reset
+  // here (a remount used to do it).
+  useEffect(() => {
+    markRead({ conversationId }).catch(() => {});
+    setSearch("");
+    setReplyTo(null);
+    setEditing(null);
+    setGifOpen(false);
+    setEmojiOpen(false);
+    setOpenMenu(null);
+    setShowGroupPanel(false);
+    setDraft("");
+    setPendingGif(null);
+    setPending((prev) => {
+      prev.forEach((p) => p.previewUrl && URL.revokeObjectURL(p.previewUrl));
+      return [];
+    });
+  }, [conversationId, markRead]);
 
   // Scroll to and flash a message opened from a notification.
   useEffect(() => {

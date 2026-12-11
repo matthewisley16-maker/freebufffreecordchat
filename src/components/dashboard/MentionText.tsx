@@ -6,6 +6,8 @@ import {
   type InlineNode,
   type MessageBlock,
 } from "@/lib/message-format";
+import { maskProfanity } from "@/lib/profanity";
+import { useProfanityFilter } from "@/hooks/use-profanity-filter";
 
 export type MentionRef = { username: string; userId: string };
 
@@ -27,12 +29,15 @@ function renderInline(
   nodes: InlineNode[],
   mentions: Map<string, string>,
   onOpenProfile: (userId: string) => void,
+  mask: (text: string) => string,
 ): ReactNode[] {
   return nodes.map((node, index) => {
     if (node.kind === "text") {
+      // Inline code is left alone: it is usually syntax, not prose.
+      const value = node.marks.includes("code") ? node.value : mask(node.value);
       return (
         <Marked key={index} marks={node.marks}>
-          {node.value}
+          {value}
         </Marked>
       );
     }
@@ -101,6 +106,13 @@ export default function MentionText({
     return map;
   }, [mentions]);
 
+  // Off by default; Settings → General turns it on for this account.
+  const filterCuss = useProfanityFilter();
+  const mask = useMemo(
+    () => (filterCuss ? maskProfanity : (text: string) => text),
+    [filterCuss],
+  );
+
   const blocks = useMemo(() => parseMessageBody(body), [body]);
 
   const rendered = useMemo(() => blocks.map((block: MessageBlock, index: number) => {
@@ -113,13 +125,13 @@ export default function MentionText({
     }
     if (block.kind === "list") {
       const items = block.items.map((item, itemIndex) => (
-        <li key={itemIndex}>{renderInline(item, mentionMap, onOpenProfile)}</li>
+        <li key={itemIndex}>{renderInline(item, mentionMap, onOpenProfile, mask)}</li>
       ));
       return block.ordered
         ? <ol key={index} className="fc-md-list">{items}</ol>
         : <ul key={index} className="fc-md-list">{items}</ul>;
     }
-    const inline = renderInline(block.nodes, mentionMap, onOpenProfile);
+    const inline = renderInline(block.nodes, mentionMap, onOpenProfile, mask);
     if (block.kind === "heading") {
       return <p key={index} className={`fc-md-heading fc-md-h${block.level}`}>{inline}</p>;
     }
@@ -127,7 +139,7 @@ export default function MentionText({
       return <blockquote key={index} className="fc-md-quote">{inline}</blockquote>;
     }
     return <p key={index} className="fc-md-p">{inline}</p>;
-  }), [blocks, mentionMap, onOpenProfile]);
+  }), [blocks, mentionMap, onOpenProfile, mask]);
 
   return <div className={className ?? "fc-text"}>{rendered}</div>;
 }

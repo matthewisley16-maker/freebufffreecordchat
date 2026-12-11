@@ -4,6 +4,8 @@ import { api } from "@/convex/_generated/api";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { toSafeArray } from "@/lib/collection";
 import { communityCoverUrl, communityInitial } from "@/lib/community-cover";
+import { maskProfanity } from "@/lib/profanity";
+import { useProfanityFilter } from "@/hooks/use-profanity-filter";
 import { Avatar, EmptyState, SectionHeader } from "./ui";
 import { Hash, Search, Users } from "lucide-react";
 
@@ -38,6 +40,7 @@ export default function SearchView({
   onOpenCommunity: (id: string) => void;
 }) {
   const [filter, setFilter] = useState<"all" | "people" | "communities" | "messages" | "channels">("all");
+  const filterCuss = useProfanityFilter();
   // Keystrokes are debounced before they reach the query. `search.global` runs a
   // text-index scan over messages, so subscribing on every character was the
   // single most expensive over-request in the app.
@@ -133,7 +136,7 @@ export default function SearchView({
                 <Users size={16} />
                 <span>
                   <strong>{m.author}</strong>
-                  <small>{m.body}</small>
+                  <small>{filterCuss ? maskProfanity(m.body) : m.body}</small>
                   <small className="fc-muted">#{m.channelName} · {m.communityName} · {new Date(m.createdAt).toLocaleDateString()}</small>
                 </span>
               </div>

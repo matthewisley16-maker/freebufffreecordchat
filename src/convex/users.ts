@@ -451,6 +451,7 @@ export const updateSettings = mutation({
     presenceVisible: v.optional(v.boolean()),
     readReceipts: v.optional(v.boolean()),
     activityVisible: v.optional(v.boolean()),
+    filterProfanity: v.optional(v.boolean()),
     notifyFriendRequests: v.optional(v.boolean()),
     notifyDMs: v.optional(v.boolean()),
     notifyMentions: v.optional(v.boolean()),

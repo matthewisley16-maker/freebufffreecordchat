@@ -215,6 +215,8 @@ const schema = defineSchema(
       presenceVisible: v.optional(v.boolean()),
       readReceipts: v.optional(v.boolean()),
       activityVisible: v.optional(v.boolean()),
+      /** Settings → General → "Filter cuss words". Absent or false = off. */
+      filterProfanity: v.optional(v.boolean()),
       // notification prefs
       notifyFriendRequests: v.optional(v.boolean()),
       notifyDMs: v.optional(v.boolean()),
