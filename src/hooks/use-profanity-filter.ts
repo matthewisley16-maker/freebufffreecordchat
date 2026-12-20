@@ -1,15 +1,15 @@
-import { useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { createContext, useContext } from "react";
 
 /**
  * True when the signed-in member turned on Settings → General → "Filter cuss
  * words". Off (and undefined) means the account keeps the default: no filter.
  *
- * `users.me` is already subscribed by the dashboard, so this adds no extra
- * request — and turning the toggle on or off re-renders every message at once.
+ * The Dashboard reads the value ONCE from `users.me` and provides it through
+ * this context. Reading it through a context (instead of a `useQuery` in every
+ * message) means a channel with 150 messages has one subscription, not 150.
  */
+export const ProfanityFilterContext = createContext(false);
+
 export function useProfanityFilter(): boolean {
-  const me = useQuery(api.users.me, {});
-  const settings = me?.settings as { filterProfanity?: boolean } | null | undefined;
-  return settings?.filterProfanity === true;
+  return useContext(ProfanityFilterContext);
 }

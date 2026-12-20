@@ -185,15 +185,21 @@ async function groupPhotoUrl(
 }
 
 async function card(ctx: Parameters<typeof displayNameOf>[0], userId: Id<"users">, viewerId?: Id<"users">) {
-  const profile = await profileOf(ctx, userId);
-  const user = await ctx.db.get(userId);
-  const { status, lastSeen } = await presenceInfoOf(ctx, userId, viewerId);
+  // One profile + user read feeds the name and the avatar too (avatarUrlOf
+  // would read both a second time).
+  const [profile, user, presence] = await Promise.all([
+    profileOf(ctx, userId),
+    ctx.db.get(userId),
+    presenceInfoOf(ctx, userId, viewerId),
+  ]);
+  const { status, lastSeen } = presence;
+  const avatarUrl = (profile?.avatarStorageId ? await ctx.storage.getUrl(profile.avatarStorageId) : null) ?? user?.image ?? null;
   return {
     userId,
     username: user?.username ?? "",
     displayName: profile?.displayName ?? user?.name ?? "Freecord member",
     avatarColor: profile?.avatarColor ?? "violet",
-    avatarUrl: await avatarUrlOf(ctx, userId),
+    avatarUrl,
     decorationId: profile?.decorationId ?? null,
     presence: status,
     lastSeen,
@@ -207,30 +213,33 @@ export const listConversations = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const mine = await ctx.db.query("dmMembers").withIndex("by_user", (q) => q.eq("userId", userId)).collect();
-    const out = [];
-    for (const membership of mine) {
+    // Every conversation is expanded CONCURRENTLY: this query re-runs on every
+    // new DM the member receives, so waiting on one conversation at a time made
+    // a busy inbox visibly slow. Order is decided by the sort below anyway.
+    const rows = await Promise.all(mine.map(async (membership) => {
       const convo = await ctx.db.get(membership.conversationId);
-      if (!convo) continue;
+      if (!convo) return null;
       // Personal privacy: a hidden conversation never appears in the normal
       // Chats list, search, previews or recents — only in Secret Chats.
       const lock = await lockStateOf(ctx, userId, membership);
-      if (lock.hidden) continue;
-      const members = await ctx.db.query("dmMembers").withIndex("by_conversation", (q) => q.eq("conversationId", convo._id)).collect();
+      if (lock.hidden) return null;
+      const [members, lastRead] = [
+        await ctx.db.query("dmMembers").withIndex("by_conversation", (q) => q.eq("conversationId", convo._id)).collect(),
+        membership.lastReadAt ?? 0,
+      ];
       const others = members.filter((m) => m.userId !== userId);
-      const otherCards = await Promise.all(others.map((m) => card(ctx, m.userId, userId)));
-
       // Cheap, bounded reads: the count only touches messages newer than the
       // member's read marker, and the preview is a single newest row. The group
       // photo is resolved in the same parallel batch (one storage lookup for
       // group conversations, nothing for direct ones).
-      const lastRead = membership.lastReadAt ?? 0;
-      const [unread, last, iconUrl] = await Promise.all([
+      const [otherCards, unread, last, iconUrl] = await Promise.all([
+        Promise.all(others.map((m) => card(ctx, m.userId, userId))),
         unreadIn(ctx, convo._id, userId, lastRead),
         newestIn(ctx, convo._id),
         groupPhotoUrl(ctx, convo),
       ]);
 
-      out.push({
+      return {
         conversationId: convo._id,
         type: convo.type,
         // A group shows its OWN stored name (or "Unnamed Group" when it has
@@ -255,8 +264,9 @@ export const listConversations = query({
         locked: lock.locked,
         unlocked: lock.unlocked,
         lastMessage: lock.unlocked && last && !last.deleted ? plainSummary(last.body, 90) : "",
-      });
-    }
+      };
+    }));
+    const out = rows.filter((row): row is NonNullable<typeof row> => row !== null);
     return out.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastMessageAt - a.lastMessageAt);
   },
 });
@@ -269,12 +279,13 @@ export const unreadTotal = query({
     if (!userId) return 0;
     const mine = await ctx.db.query("dmMembers").withIndex("by_user", (q) => q.eq("userId", userId)).collect();
     let total = 0;
-    for (const membership of mine) {
+    const counts = await Promise.all(mine.map((membership) => {
       // Hidden conversations are excluded from the badge total; a locked-but-
       // visible one still contributes its count (which reveals nothing).
-      if (membership.hidden) continue;
-      total += await unreadIn(ctx, membership.conversationId, userId, membership.lastReadAt ?? 0);
-    }
+      if (membership.hidden) return 0;
+      return unreadIn(ctx, membership.conversationId, userId, membership.lastReadAt ?? 0);
+    }));
+    for (const count of counts) total += count;
     return total;
   },
 });
@@ -682,35 +693,44 @@ export const messages = query({
     // one per message: this query re-runs on every message in the conversation.
     const authorCardFor = memoizeAuthorCards(ctx);
     const mentionCache: MentionCache = new Map();
-    const result = [];
-    for (const m of ordered) {
-      if (term && !m.body.toLowerCase().includes(term)) continue;
-      const reactions = await ctx.db.query("dmReactions").withIndex("by_message", (q) => q.eq("messageId", m._id)).collect();
-      const files = await ctx.db.query("attachments").withIndex("by_dm_message", (q) => q.eq("dmMessageId", m._id)).collect();
-      const attachments = await Promise.all(
-        files.map(async (f) => ({ _id: f._id, name: f.name, size: f.size, contentType: f.contentType, url: await ctx.storage.getUrl(f.storageId) })),
-      );
-      let reply = null;
-      if (m.replyToId) {
-        const parent = await ctx.db.get(m.replyToId);
-        if (parent) {
-          reply = parent.deletedForEveryone
-            ? { _id: parent._id, author: "", body: "Original message deleted", deleted: true }
-            // The quote preview shows the message WITHOUT its formatting markers.
-            : { _id: parent._id, author: await displayNameOf(ctx, parent.userId), body: plainSummary(parent.body, 140), deleted: false };
-        }
-      }
-      result.push({
-        ...m,
-        ...(await authorCardFor(m.userId)),
-        reactions,
-        // Attachments are removed on delete-for-everyone, so this stays empty.
-        attachments,
-        serverInvite: await inviteCardFor(ctx, m.serverInviteIds, userId, now, authorCardFor),
-        reply,
-        mentionUsers: await resolveMentions(ctx, m.body, { conversationId }, mentionCache),
-      });
-    }
+    // Expand every message CONCURRENTLY. A history page used to await
+    // reactions, files, storage URLs, the reply parent and mentions one message
+    // at a time, so a long chat loaded in a long serial chain.
+    const result = await Promise.all(
+      ordered
+        .filter((m) => !term || m.body.toLowerCase().includes(term))
+        .map(async (m) => {
+          const [reactions, files, reply, card, serverInvite, mentionUsers] = await Promise.all([
+            ctx.db.query("dmReactions").withIndex("by_message", (q) => q.eq("messageId", m._id)).collect(),
+            ctx.db.query("attachments").withIndex("by_dm_message", (q) => q.eq("dmMessageId", m._id)).collect(),
+            (async () => {
+              if (!m.replyToId) return null;
+              const parent = await ctx.db.get(m.replyToId);
+              if (!parent) return null;
+              return parent.deletedForEveryone
+                ? { _id: parent._id, author: "", body: "Original message deleted", deleted: true }
+                // The quote preview shows the message WITHOUT its formatting markers.
+                : { _id: parent._id, author: await displayNameOf(ctx, parent.userId), body: plainSummary(parent.body, 140), deleted: false };
+            })(),
+            authorCardFor(m.userId),
+            inviteCardFor(ctx, m.serverInviteIds, userId, now, authorCardFor),
+            resolveMentions(ctx, m.body, { conversationId }, mentionCache),
+          ]);
+          const attachments = await Promise.all(
+            files.map(async (f) => ({ _id: f._id, name: f.name, size: f.size, contentType: f.contentType, url: await ctx.storage.getUrl(f.storageId) })),
+          );
+          return {
+            ...m,
+            ...card,
+            reactions,
+            // Attachments are removed on delete-for-everyone, so this stays empty.
+            attachments,
+            serverInvite,
+            reply,
+            mentionUsers,
+          };
+        }),
+    );
 
     // Read receipts: other members' lastReadAt.
     const members = await ctx.db.query("dmMembers").withIndex("by_conversation", (q) => q.eq("conversationId", conversationId)).collect();

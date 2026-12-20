@@ -45,25 +45,35 @@ function probe(url: string): Promise<boolean> {
   });
 }
 
+/** One shared probe for the whole page: the dashboard, channel and DM views
+ *  all ask for the sound, and each mount used to start its own network probe. */
+let probeOnce: Promise<string | null> | null = null;
+function resolvedAssetUrl(): Promise<string | null> {
+  if (!probeOnce) {
+    probeOnce = (async () => {
+      for (const url of CANDIDATES) {
+        if (await probe(url)) return url;
+      }
+      return null;
+    })();
+  }
+  return probeOnce;
+}
+
 export function useMessageSound() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const [assetUrl, setAssetUrl] = useState<string | null>(null);
 
-  // Resolve which audio file actually exists, once, on mount.
+  // Resolve which audio file actually exists, once for the whole page.
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      for (const url of CANDIDATES) {
-        if (await probe(url)) {
-          if (cancelled) return;
-          audioRef.current = new Audio(url);
-          audioRef.current.preload = "auto";
-          setAssetUrl(url);
-          return;
-        }
-      }
-    })();
+    void resolvedAssetUrl().then((url) => {
+      if (cancelled || !url) return;
+      audioRef.current = new Audio(url);
+      audioRef.current.preload = "auto";
+      setAssetUrl(url);
+    });
     return () => { cancelled = true; };
   }, []);
 

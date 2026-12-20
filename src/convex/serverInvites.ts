@@ -412,18 +412,20 @@ export const invitableServers = query({
       .query("memberships")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
-    const out = [];
-    for (const membership of memberships) {
+    // Every community is checked concurrently so the list arrives in one
+    // round of reads instead of one per community.
+    const rows = await Promise.all(memberships.map(async (membership) => {
       const server = await ctx.db.get(membership.serverId);
-      if (!server || server.locked) continue;
-      if (!(await hasPermission(ctx, membership.serverId, userId, "createInvites"))) continue;
-      out.push({
+      if (!server || server.locked) return null;
+      if (!(await hasPermission(ctx, membership.serverId, userId, "createInvites"))) return null;
+      return {
         serverId: server._id,
         name: server.name,
         iconUrl: server.iconStorageId ? await ctx.storage.getUrl(server.iconStorageId) : null,
         iconColor: server.iconColor ?? "violet",
-      });
-    }
+      };
+    }));
+    const out = rows.filter((row): row is NonNullable<typeof row> => row !== null);
     return out.sort((a, b) => a.name.localeCompare(b.name));
   },
 });

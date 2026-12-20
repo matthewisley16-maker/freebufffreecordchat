@@ -31,7 +31,7 @@ import { FeatureBoundary } from "@/components/ui/feature-boundary";
 import { toSafeArray, toSafeArrayField } from "@/lib/collection";
 import { groupDisplayName } from "@/lib/group-name";
 import { maskProfanity } from "@/lib/profanity";
-import { useProfanityFilter } from "@/hooks/use-profanity-filter";
+import { ProfanityFilterContext, useProfanityFilter } from "@/hooks/use-profanity-filter";
 import { trackOp } from "@/lib/usage-monitor";
 import { useMessageSound } from "@/hooks/use-message-sound";
 import { toast } from "sonner";
@@ -303,6 +303,9 @@ export default function Dashboard() {
   const { signOut } = useAuth();
   const navigate = useNavigate();
   const me = useQuery(api.users.me, {});
+  // Read ONCE for the whole dashboard (messages, DM previews, search snippets)
+  // instead of every message component subscribing to `users.me`.
+  const filterCuss = (me?.settings as { filterProfanity?: boolean } | null | undefined)?.filterProfanity === true;
   const communities = useQuery(api.communities.listMine, {});
   const conversations = useQuery(api.dms.listConversations, {});
   const notifications = useQuery(api.social.listNotifications, {});
@@ -700,14 +703,16 @@ export default function Dashboard() {
     });
   }, []);
 
-  function openCommunity(id: string) {
+  // Stable so the memoized message lists in ChannelView / DmView keep their
+  // cached elements when the Dashboard re-renders (heartbeat, notifications…).
+  const openCommunity = useCallback((id: string) => {
     startTransition(() => {
       setCommunityId(id as Id<"servers">);
       setChannelId(null);
       setSection("community");
     });
     setMobileNav(false);
-  }
+  }, []);
 
   /**
    * Remove a conversation from my own inbox.
@@ -1164,6 +1169,7 @@ export default function Dashboard() {
   const hasUnread = (notifications?.unread ?? 0) > 0;
 
   return (
+    <ProfanityFilterContext.Provider value={filterCuss}>
     <div className={`fc-shell ${appearance?.density === "compact" ? "density-compact" : ""}`} style={appearanceStyle}>
       {/* ---------- Server rail ---------- */}
       <aside className={`fc-rail ${mobileNav ? "hide-mobile" : ""}`} aria-label="Communities">
@@ -1630,7 +1636,7 @@ export default function Dashboard() {
                     isPlatformAdmin={Boolean(me?.isAdmin)}
                     onOpenProfile={setProfileUserId}
                     onStartCall={startDmCall}
-                    onOpenCommunity={(id) => openCommunity(id as Id<"servers">)}
+                    onOpenCommunity={openCommunity}
                     highlightMessageId={highlightMessageId}
                     onHighlightHandled={() => setHighlightMessageId(null)}
                   />
@@ -1698,7 +1704,7 @@ export default function Dashboard() {
                 // both again on every post.
                 canInvite={invitableServers.length > 0 && detailsPermissions.includes("sendMessages")}
                 onShareInvite={() => setInviteChannelId(channel._id)}
-                onOpenCommunity={(id) => openCommunity(id)}
+                onOpenCommunity={openCommunity}
               />
             )}
             {section === "community" && details && !channel && (
@@ -2043,5 +2049,6 @@ export default function Dashboard() {
         </div>
       )}
     </div>
+    </ProfanityFilterContext.Provider>
   );
 }

@@ -66,16 +66,16 @@ export function useMessageScroll(key: string | undefined, messageCount: number) 
   }, [key, messageCount]);
 
   // Keep pinned to the bottom as images/embeds finish loading, and clean up
-  // observers whenever the conversation changes.
+  // observers whenever the conversation changes. One observer on the scroll box
+  // itself replaces observing every message element again on each mutation.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const pin = () => { if (atBottomRef.current) el.scrollTop = el.scrollHeight; };
     const ro = new ResizeObserver(pin);
-    const attach = () => { for (const child of Array.from(el.children)) ro.observe(child); };
-    attach();
-    const mo = new MutationObserver(() => { attach(); pin(); });
-    mo.observe(el, { childList: true, subtree: true });
+    ro.observe(el);
+    const mo = new MutationObserver(pin);
+    mo.observe(el, { childList: true });
     return () => { ro.disconnect(); mo.disconnect(); };
   }, [key]);
 

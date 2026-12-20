@@ -96,15 +96,21 @@ function inviteCode() {
 }
 
 async function memberCard(ctx: QueryCtx, userId: Id<"users">, role?: string, timeoutUntil?: number, viewerId?: Id<"users">) {
-  const profile = await profileOf(ctx, userId);
-  const user = await ctx.db.get(userId);
-  const { status, lastSeen } = await presenceInfoOf(ctx, userId, viewerId);
+  // One profile + user read feeds the name and the avatar too (avatarUrlOf
+  // would read both a second time for every member of the server).
+  const [profile, user, presence] = await Promise.all([
+    profileOf(ctx, userId),
+    ctx.db.get(userId),
+    presenceInfoOf(ctx, userId, viewerId),
+  ]);
+  const { status, lastSeen } = presence;
+  const avatarUrl = (profile?.avatarStorageId ? await ctx.storage.getUrl(profile.avatarStorageId) : null) ?? user?.image ?? null;
   return {
     userId,
     username: user?.username ?? "",
     displayName: profile?.displayName ?? user?.name ?? "Freecord member",
     avatarColor: profile?.avatarColor ?? "violet",
-    avatarUrl: await avatarUrlOf(ctx, userId),
+    avatarUrl,
     decorationId: profile?.decorationId ?? null,
     presence: status,
     lastSeen,

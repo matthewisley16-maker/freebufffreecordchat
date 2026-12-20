@@ -258,31 +258,44 @@ export const channelTree = query({
     const categories = await ctx.db.query("channelCategories").withIndex("by_server", (q) => q.eq("serverId", serverId)).collect();
     const channels = await ctx.db.query("channels").withIndex("by_server", (q) => q.eq("serverId", serverId)).collect();
 
-    const visible: typeof channels = [];
-    for (const c of channels) {
-      const ok = await canViewChannel(ctx, c._id, userId);
-      if (ok) visible.push(c);
-    }
+    // Visibility for every channel is checked CONCURRENTLY, from one membership
+    // read, instead of re-reading the channel and membership once per channel.
+    const membership = await membershipOf(ctx, serverId, userId);
+    const server = await ctx.db.get(serverId);
+    const adminLike = server?.ownerId === userId || membership?.role === "owner" || membership?.role === "admin";
+    const visible: typeof channels = membership
+      ? channels.filter((c) => {
+          if (!c.isPrivate) return true;
+          const allowed = c.allowedRoleIds ?? [];
+          const role = membership.role ?? "member";
+          const customOk = membership.customRoleId ? allowed.includes(membership.customRoleId as string) : false;
+          return adminLike || allowed.includes(role) || customOk;
+        })
+      : [];
     visible.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 
-    const sessions = await ctx.db.query("voiceSessions").collect();
+    const serverChannelIds = new Set(channels.map((c) => c._id as string));
+    const sessions = (await ctx.db.query("voiceSessions").collect()).filter((s) => serverChannelIds.has(s.channelId as string));
     const byChannel: Record<string, { userId: string; name: string; avatarUrl: string | null; decorationId: string | null; muted: boolean; deafened: boolean; speaking: boolean; video: boolean; screen: boolean }[]> = {};
-    for (const s of sessions) {
+    // Participants are resolved concurrently, with one profile + user read each.
+    await Promise.all(sessions.map(async (s) => {
       // Skip ghosts whose client is gone (explicit disconnect or stale heartbeat).
-      if (!(await isSessionLive(ctx, s.userId))) continue;
+      if (!(await isSessionLive(ctx, s.userId))) return;
+      const [profile, user] = await Promise.all([profileOf(ctx, s.userId), ctx.db.get(s.userId)]);
+      const avatarUrl = (profile?.avatarStorageId ? await ctx.storage.getUrl(profile.avatarStorageId) : null) ?? user?.image ?? null;
       const list = (byChannel[s.channelId as string] ??= []);
       list.push({
         userId: s.userId,
-        name: await displayNameOf(ctx, s.userId),
-        avatarUrl: await avatarUrlOf(ctx, s.userId),
-        decorationId: (await profileOf(ctx, s.userId))?.decorationId ?? null,
+        name: profile?.displayName || user?.name || user?.username || "Freecord member",
+        avatarUrl,
+        decorationId: profile?.decorationId ?? null,
         muted: s.muted,
         deafened: s.deafened,
         speaking: Boolean(s.speaking),
         video: s.video,
         screen: s.screen,
       });
-    }
+    }));
 
     return {
       categories: categories.sort((a, b) => a.position - b.position),
